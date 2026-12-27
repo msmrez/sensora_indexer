@@ -20,10 +20,12 @@ PUBLIC = "2a01:4f8:1:2::/64"
 
 class Sensor:
     def __init__(self, wallet=None, prefix=PUBLIC, kind="pm2_5", price=2, simulated=False, area="tnke", time=NOW, key=None,
-                 port=8291, modifier=None):
+                 port=8291, modifier=None, owners=None):
         self.key, self.wallet = key or Key.new(), wallet or Key.new()
         self.modifier = modifier or address.find_modifier(public_der(self.key.public))
-        self.advert = documents.advert(self.key, documents.owner_statement(self.wallet, self.key.public, time - 50), prefix,
+        self.owners = owners or [documents.owner_statement(self.wallet, self.key.public, time - 50)]
+        self.id = documents.check_owners(self.owners)["sensor_id"]
+        self.advert = documents.advert(self.key, self.owners, prefix,
                                        self.modifier, port, [{"kind": kind, "simulated": simulated, "price_sats_per_reading": price}],
                                        time, area)
         self.store = Store(":memory:")
@@ -31,15 +33,15 @@ class Sensor:
         self.store.close_hours(self.key, NOW)
 
     def get(self, url):
-        status, body = server.answer("/v3/" + url.rsplit("/", 1)[1], self.advert, self.store)
+        status, body = server.Shop(self.key, self.store, self.advert).get("/v3/" + url.rsplit("/", 1)[1], NOW)
         if status != 200:
             raise urllib.error.HTTPError(url, status, "", {}, None)
-        return body
+        return json.loads(json.dumps(body))
 
 
 @pytest.fixture()
 def registry():
-    return Registry(":memory:")
+    return Registry(":memory:", open_to_all=True)
 
 
 def network(*sensors):
@@ -52,8 +54,12 @@ def network(*sensors):
     return get
 
 
-def keys(found):
-    return [sensor["sensor_key"] for sensor in found[1]]
+def no_chain(txid):
+    return None, False
+
+
+def ids(found):
+    return [sensor["sensor_id"] for sensor in found[1]]
 
 
 def test_list_filter_and_sort(registry):
@@ -61,15 +67,15 @@ def test_list_filter_and_sort(registry):
     free = Sensor(price=None)
     for sensor in (dear, cheap, fake, free):
         assert registry.add_advert(sensor.advert, NOW)
-    assert set(keys(registry.find(NOW))) == {s.key.public for s in (cheap, dear, free)}
-    assert keys(registry.find(NOW, sort="price")) == [cheap.key.public, dear.key.public, free.key.public]
-    assert keys(registry.find(NOW, kind="co2")) == [dear.key.public]
-    assert keys(registry.find(NOW, area="u3")) == [dear.key.public]
-    assert keys(registry.find(NOW, max_price=5)) == [cheap.key.public]
-    assert fake.key.public in keys(registry.find(NOW, simulated=True))
+    assert set(ids(registry.find(NOW))) == {s.id for s in (cheap, dear, free)}
+    assert ids(registry.find(NOW, sort="price")) == [cheap.id, dear.id, free.id]
+    assert ids(registry.find(NOW, kind="co2")) == [dear.id]
+    assert ids(registry.find(NOW, area="u3")) == [dear.id]
+    assert ids(registry.find(NOW, max_price=5)) == [cheap.id]
+    assert fake.id in ids(registry.find(NOW, simulated=True))
     total, page = registry.find(NOW, limit=1, offset=1)
     assert total == 3 and len(page) == 1
-    assert keys(registry.find(NOW, kind="' OR 1=1 --")) == []
+    assert ids(registry.find(NOW, kind="' OR 1=1 --")) == []
     with pytest.raises(Refused):
         registry.find(NOW, sort="key; DROP TABLE sensors")
 
@@ -93,8 +99,8 @@ def test_bad_adverts_are_refused(registry):
             registry.add_advert(junk, NOW)
     body = {k: v for k, v in good.advert.items() if k != "signature"}
     for change in ({"port": 22}, {"services": []}, {"services": "x"}, {"services": [{"kind": 5}]}, {"area": "%_"}, {"area": 5},
-                   {"services": [{"kind": "a", "price_sats_per_reading": -1}]}, {"owner": {"v": 3, "type": "owner"}},
-                   {"owner": None}):
+                   {"services": [{"kind": "a", "price_sats_per_reading": -1}]}, {"owners": [{"v": 3, "type": "owner"}]},
+                   {"owners": None}):
         with pytest.raises(Refused):
             registry.add_advert(documents._signed(good.key, "advert", {**body, **change}), NOW)
     assert registry.find(NOW)[0] == 0
@@ -103,50 +109,104 @@ def test_bad_adverts_are_refused(registry):
 def test_new_address_keeps_history_and_old_advert_cannot_return(registry):
     sensor = Sensor()
     registry.add_advert(sensor.advert, NOW)
-    registry.add_test(sensor.key.public, NOW, "good")
-    moved = Sensor(sensor.wallet, prefix="2a01:4f8:9:9::/64", time=NOW + 5, key=sensor.key)
+    registry.add_test(sensor.id, NOW, "good")
+    moved = Sensor(sensor.wallet, prefix="2a01:4f8:9:9::/64", time=NOW + 5, key=sensor.key, owners=sensor.owners)
     assert registry.add_advert(moved.advert, NOW + 5) and not registry.add_advert(sensor.advert, NOW + 6)
-    found = registry.one(sensor.key.public, NOW + 6)
+    found = registry.one(sensor.id, NOW + 6)
     assert moved.advert["address"] in found["url"] and found["tested_here"]["tests_7_days"] == 1 and found["first_seen"] == NOW
 
 
 def test_only_the_owner_withdraws(registry):
-    sensor = Sensor()
+    sensor, thief = Sensor(), Key.new()
     registry.add_advert(sensor.advert, NOW)
-    for wrong in (documents.withdrawal(Key.new(), sensor.key.public, NOW), {"sensor_key": sensor.key.public}, None, {}):
+    for wrong in (documents.withdrawal(thief, sensor.owners, NOW), {"owners": sensor.owners}, None, {},
+                  documents.withdrawal(thief, [documents.owner_statement(thief, sensor.key.public, NOW)], NOW)):
         with pytest.raises(Refused):
             registry.add_withdrawal(wrong, NOW)
-    registry.add_withdrawal(documents.withdrawal(sensor.wallet, sensor.key.public, NOW), NOW)
-    assert registry.find(NOW)[0] == 0 and registry.one(sensor.key.public, NOW)["withdrawn"] and registry.to_test() == []
-    again = Sensor(sensor.wallet, key=sensor.key, time=NOW + 100)  # its owner statement is newer than the withdrawal
-    registry.add_advert(again.advert, NOW + 100)
-    assert registry.find(NOW + 100)[0] == 1
+    registry.add_withdrawal(documents.withdrawal(sensor.wallet, sensor.owners, NOW), NOW)
+    assert registry.find(NOW)[0] == 0 and registry.one(sensor.id, NOW)["withdrawn"] and registry.to_test() == []
+    registry.add_advert(Sensor(sensor.wallet, key=sensor.key, time=NOW + 100, owners=sensor.owners).advert, NOW + 100)
+    assert registry.find(NOW)[0] == 0  # a newer advert alone does not bring it back; the owner's signature does
+    owners = documents.change_owner(sensor.wallet, sensor.owners, NOW + 150)
+    registry.add_advert(Sensor(sensor.wallet, key=sensor.key, time=NOW + 200, owners=owners).advert, NOW + 200)
+    assert registry.find(NOW + 200)[0] == 1
+
+
+def test_thief_cannot_take_over_a_listing(registry):
+    sensor, thief = Sensor(), Key.new()
+    registry.add_advert(sensor.advert, NOW)
+    stolen = Sensor(thief, key=sensor.key, time=NOW + 60)
+    with pytest.raises(Refused, match="another owner's sensor"):
+        registry.add_advert(stolen.advert, NOW + 60)
+    spare = Key.new()
+    owners = documents.change_owner(sensor.wallet, sensor.owners, NOW + 70, new_sensor_public=spare.public)
+    assert registry.add_advert(Sensor(sensor.wallet, key=spare, time=NOW + 80, owners=owners).advert, NOW + 80)
+    for late in (stolen.advert, Sensor(sensor.wallet, key=sensor.key, time=NOW + 90, owners=sensor.owners).advert):
+        with pytest.raises(Refused):
+            registry.add_advert(late, NOW + 90)
+    total, listed = registry.find(NOW + 90)
+    assert total == 1 and listed[0]["sensor_id"] == sensor.id and listed[0]["sensor_key"] == spare.public
+
+
+def test_invited_sellers_and_trust():
+    registry, known, stranger = Registry(":memory:"), Sensor(), Sensor()
+    registry.invite(known.wallet.public, "Garden Lab", NOW)
+    registry.add_advert(known.advert, NOW)
+    with pytest.raises(Refused, match="by invitation"):
+        registry.add_advert(stranger.advert, NOW)
+    assert (registry.one(known.id, NOW)["trust"], registry.one(known.id, NOW)["owner_name"]) == ("owner known", "Garden Lab")
+    registry.open_to_all = True
+    registry.add_advert(stranger.advert, NOW)
+    assert ids(registry.find(NOW, trust=1)) == [known.id] and registry.one(stranger.id, NOW)["trust"] == "key only"
+    registry.mark_checked(stranger.id, "Compared for a week", NOW)
+    assert ids(registry.find(NOW, sort="trust")) == [stranger.id, known.id] and ids(registry.find(NOW, trust=2)) == [stranger.id]
+    spare = Key.new()
+    owners = documents.change_owner(stranger.wallet, stranger.owners, NOW, new_sensor_public=spare.public)
+    registry.add_advert(Sensor(stranger.wallet, key=spare, time=NOW + 1, owners=owners).advert, NOW + 1)
+    assert registry.one(stranger.id, NOW)["trust"] == "key only"  # another sensor: it has to be checked again
+    for bad in (("zz", "x"), (known.wallet.public, "")):
+        with pytest.raises(Refused):
+            registry.invite(*bad, NOW)
+    with pytest.raises(Refused):
+        registry.mark_checked("nobody", "x", NOW)
+
+
+def test_two_versions_of_an_hour_are_caught(registry):
+    sensor = Sensor()
+    registry.add_advert(sensor.advert, NOW)
+    assert prober.test_all(registry, network(sensor), NOW, look_up=no_chain) == {"good": 1}
+    sensor.store = Store(":memory:")
+    sensor.store.add(proof.reading(NOW - NOW % 3600 - 1800, "pm2_5", {"pm2_5": "8.0"}))
+    sensor.store.close_hours(sensor.key, NOW)
+    assert prober.test_all(registry, network(sensor), NOW + 1, look_up=no_chain) == {"bad": 1}
+    assert "two versions" in registry.one(sensor.id, NOW)["recent_tests"][0]["reason"]
 
 
 def test_our_own_tests_give_the_uptime(registry):
     up, down, liar, stranger = Sensor(), Sensor(), Sensor(), Sensor(port=8292)
     for sensor in (up, down, liar, stranger):
         registry.add_advert(sensor.advert, NOW)
-    liar.get = lambda url: {**server.answer("/v3/" + url.rsplit("/", 1)[1], liar.advert, liar.store)[1], "readings": 5}
+    honest = liar.get
+    liar.get = lambda url: {**honest(url), **({"readings": 5} if "sample" in url else {})}
     other = Sensor()
     stranger.get = other.get
-    counts = prober.test_all(registry, network(up, liar, stranger), NOW)
+    counts = prober.test_all(registry, network(up, liar, stranger), NOW, look_up=no_chain)
     assert counts == {"bad": 2, "good": 1, "offline": 1}
-    prober.test_all(registry, network(up, down), NOW + 600)
-    assert keys(registry.find(NOW + 600))[0] == up.key.public
-    assert registry.one(up.key.public, NOW)["tested_here"]["uptime_7_days"] == 1
-    assert registry.one(down.key.public, NOW)["tested_here"]["uptime_7_days"] == 0.5
-    assert registry.one(up.key.public, NOW)["last_sample"]
-    assert set(keys(registry.find(NOW + 600, online=True))) == {up.key.public, down.key.public}
+    prober.test_all(registry, network(up, down), NOW + 600, look_up=no_chain)
+    assert ids(registry.find(NOW + 600))[0] == up.id
+    assert registry.one(up.id, NOW)["tested_here"]["uptime_7_days"] == 1
+    assert registry.one(down.id, NOW)["tested_here"]["uptime_7_days"] == 0.5
+    assert registry.one(up.id, NOW)["last_hour"] and registry.one(up.id, NOW)["sample"][0]["values"] == {"pm2_5": "7.0"}
+    assert set(ids(registry.find(NOW + 600, online=True))) == {up.id, down.id}
 
 
 def test_new_sensor_and_new_price_are_noticed(registry):
     sensor = Sensor()
     registry.add_advert(sensor.advert, NOW)
     sensor.store = Store(":memory:")
-    assert prober.test_all(registry, network(sensor), NOW) == {"new": 1}
-    sensor.advert = Sensor(sensor.wallet, price=7, key=sensor.key, time=NOW + 5, modifier=sensor.modifier).advert
-    prober.test_all(registry, network(sensor), NOW + 10)
+    assert prober.test_all(registry, network(sensor), NOW, look_up=no_chain) == {"new": 1}
+    sensor.advert = Sensor(sensor.wallet, price=7, key=sensor.key, time=NOW + 5, modifier=sensor.modifier, owners=sensor.owners).advert
+    prober.test_all(registry, network(sensor), NOW + 10, look_up=no_chain)
     assert registry.find(NOW)[1][0]["price_sats_per_reading"] == 7
 
 
@@ -166,8 +226,8 @@ def test_over_the_web(registry, monkeypatch):
     base, sensor = f"http://127.0.0.1:{web.server_port}", Sensor()
     assert buyer.post(base, "/v3/adverts", sensor.advert) == {"listed": True, "new": True}
     found = buyer._get(f"{base}/v3/sensors?kind=pm2_5&sort=price")
-    assert found["total"] == 1 and found["sensors"][0]["sensor_key"] == sensor.key.public
-    assert buyer._get(f"{base}/v3/sensors/{sensor.key.public}")["recent_tests"] == []
+    assert found["total"] == 1 and found["sensors"][0]["sensor_id"] == sensor.id
+    assert buyer._get(f"{base}/v3/sensors/{sensor.id}")["recent_tests"] == []
     assert "find" in buyer._get(base + "/")
     for bad in ("/v3/sensors?limit=x", "/v3/sensors?sort=x", "/v3/sensors?max_price=-1", "/v3/sensors/zz", "/x"):
         with pytest.raises(urllib.error.HTTPError):
@@ -204,13 +264,14 @@ def test_from_listing_to_delivery(tmp_path, monkeypatch):
     hour = NOW - NOW % 3600 - 3600
     for at in range(hour, hour + 3600, 300):
         sensor.store.add(proof.reading(at, "temperature_humidity", {"temperature_c": "21.3", "humidity_pct": "55.0"}))
+    registry.invite(wallet.public, "Garden Lab", NOW)
     sensor.step(NOW)
 
     listed = buyer._get(index_url + "/v3/sensors?simulated=1")["sensors"]
-    assert keys((1, listed)) == [key.public] and buyer._get(index_url + "/v3/sensors")["total"] == 0  # made-up data: hidden
+    assert [item["sensor_key"] for item in listed] == [key.public] and buyer._get(index_url + "/v3/sensors")["total"] == 0  # made-up data: hidden
     here = f"http://127.0.0.1:{made['web'].server_port}"  # stands in for the IPv6 address
     reach = lambda url: buyer._get(url.replace(listed[0]["url"], here))  # noqa: E731
-    assert prober.test_all(registry, reach, NOW) == {"good": 1}
+    assert prober.test_all(registry, reach, NOW, look_up=no_chain) == {"good": 1}
 
     person = Key.new()
     advert = documents.check_advert(listed[0]["advert"], NOW)
@@ -219,7 +280,7 @@ def test_from_listing_to_delivery(tmp_path, monkeypatch):
     pay = selling.check_quote(quote, advert, order, 100, NOW)
     # Finding a payment is tested in sensora_agent; here every payment counts as found.
     monkeypatch.setattr(selling.Seller, "_find_payment", lambda self, terms, txid, memo: None)
-    readings = selling.collect_all(lambda path, body: buyer.post(here, path, body), quote, selling.claim(person, quote, "ab" * 32))
-    assert len(readings) == 12
+    readings = selling.collect_all(lambda path, body: buyer.post(here, path, body), person, quote, "ab" * 32, no_chain)
+    assert len(readings["readings"]) == 12 and "not recorded" in readings["warnings"][0]
     index.shutdown()
     made["web"].shutdown()

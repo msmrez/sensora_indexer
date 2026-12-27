@@ -1,21 +1,40 @@
-"""python -m sensora_indexer.v3 --host 127.0.0.1 --port 8295 --file index.db"""
+"""python -m sensora_indexer.v3 run      start the list
+python -m sensora_indexer.v3 invite WALLET_KEY NAME     let this owner list sensors, under this name
+python -m sensora_indexer.v3 checked SENSOR_ID NOTE     this sensor was compared with a reference sensor
+"""
 import argparse
 import sys
 import threading
 import time
+
+from sensora_core.documents import Refused
 
 from . import api, prober
 from .registry import Registry
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="sensora_indexer.v3")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8295)
+    parser = argparse.ArgumentParser(prog="sensora_indexer.v3", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--file", default="sensora_index_v3.db")
-    parser.add_argument("--every", type=int, default=600, help="seconds between tests of all sensors")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--host", default="127.0.0.1")
+    run.add_argument("--port", type=int, default=8295)
+    run.add_argument("--every", type=int, default=600, help="seconds between tests of all sensors")
+    run.add_argument("--open", action="store_true", help="also list sensors of owners who were not invited")
+    for name, text in (("invite", "NAME"), ("checked", "NOTE")):
+        command = commands.add_parser(name)
+        command.add_argument("key")
+        command.add_argument("text", metavar=text)
     args = parser.parse_args()
-    registry = Registry(args.file)
+    if args.command != "run":
+        registry = Registry(args.file)
+        act = registry.invite if args.command == "invite" else registry.mark_checked
+        try:
+            return act(args.key, args.text, int(time.time()))
+        except Refused as reason:
+            sys.exit(f"Not done: {reason}")
+    registry = Registry(args.file, open_to_all=args.open)
     web = api.make_server(args.host, args.port, api.Api(registry))
     threading.Thread(target=web.serve_forever, daemon=True).start()
     print(f"Listing sensors at {args.host}, port {args.port}", flush=True)

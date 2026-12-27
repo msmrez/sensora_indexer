@@ -2,9 +2,12 @@
 
 The list that buyers search. It is new and stands beside the old indexer, which is unchanged.
 
-- **Anyone can list a sensor** by sending its signed advert. The indexer checks the signatures, and that the IPv6 address was made from the sensor's key.
+- **Invited sellers first.** A sensor sends its signed advert, and it is listed if its owner was invited. `run --open` lists everyone. The indexer checks the signatures, and that the IPv6 address was made from the sensor's key.
+- **Each listing shows how far it can be trusted:** key only, owner known, or checked against a reference sensor. The operator sets this, never the seller.
 - **It tests every sensor itself**, every ten minutes, the way a buyer would. Uptime comes from those tests only, never from what a seller says.
-- **A sensor is known by its key**, so its history stays when its address changes.
+- **A sensor is known by its first key and first owner**, so its history stays when its address, key or owner changes, and a thief can't take it over.
+- **It remembers every signed hour it was shown**, and reports a sensor that signs two versions of one.
+- **Nobody can pay for a place.** The order is only the sort that was asked for.
 - **An owner can withdraw a sensor** with a signed document, for example after a theft.
 - **Sensors with made-up readings are left out** unless someone asks for them.
 - **Buyers don't have to trust it.** Each result holds the sensor's own signed advert, and the sale happens with the sensor directly.
@@ -17,7 +20,8 @@ It uses `sensora_core` from the `sensora_agent` project (branch `v3-key-address`
 
 ```
 export PYTHONPATH=src:/path/to/sensora_agent
-python -m sensora_indexer.v3 --port 8295
+python -m sensora_indexer.v3 invite WALLET_KEY "Name of the owner"
+python -m sensora_indexer.v3 run --port 8295
 python -m pytest -q tests/v3
 ```
 

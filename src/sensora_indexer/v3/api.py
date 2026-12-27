@@ -1,15 +1,12 @@
 """The indexer's web side. JSON only, no account, readable by any site, so a marketplace page or an AI agent can use it."""
-import json
-import socket
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from sensora_core import web
 from sensora_core.documents import Refused
 
-from .registry import SORTS, Registry
+from .registry import SORTS, TRUST, Registry
 
-LARGEST_REQUEST = 20_000  # bytes
 NEW_A_MINUTE = 60         # adverts and withdrawals, from everyone together
 
 ABOUT = {
@@ -17,13 +14,16 @@ ABOUT = {
     "what": "A list of sensors that sell signed readings directly, each at an IPv6 address made from its own key.",
     "find": {
         "GET /v3/sensors": {
-            "kind": "what it measures, such as pm2_5", "area": "the start of a geohash, 1 to 4 characters",
+            "kind": "what it measures, such as pm2_5", "area": "the start of a geohash",
+            "trust": "0 for all, 1 for owners we know, 2 for sensors checked against a reference",
             "max_price": "satoshis per reading", "online": "1 for sensors that passed our last test",
             "simulated": "1 to include sensors with made-up readings", "sort": list(SORTS), "limit": "1 to 200",
             "offset": "for the next page"},
-        "GET /v3/sensors/{sensor_key}": "one sensor, with our recent tests of it"},
+        "GET /v3/sensors/{sensor_id}": "one sensor, with our recent tests of it"},
     "list_yours": {"POST /v3/adverts": "a sensor's signed advert", "POST /v3/withdrawals": "an owner's signed withdrawal"},
     "buy": "Buy from the sensor itself, at its url: POST /v3/quote, pay its owner, POST /v3/readings.",
+    "trust_levels": list(TRUST),
+    "ranking": "Only the sort you ask for. Nobody can pay for a place.",
     "trust": "Check each advert's signature and address yourself; this list cannot change them. Uptime comes from our own "
              "tests. We do not test whether a sensor measures correctly or where it stands.",
 }
@@ -40,11 +40,11 @@ class Api:
             return 200, ABOUT
         if parts.path == "/v3/sensors":
             try:
-                numbers = {name: int(asked[name]) for name in ("max_price", "limit", "offset") if name in asked}
+                numbers = {name: int(asked[name]) for name in ("max_price", "trust", "limit", "offset") if name in asked}
                 if any(not 0 <= n < 2 ** 50 for n in numbers.values()):
                     raise ValueError
             except ValueError:
-                return 400, {"error": "max_price, limit and offset are whole numbers."}
+                return 400, {"error": "max_price, trust, limit and offset are whole numbers."}
             try:
                 total, sensors = self.registry.find(
                     now, asked.get("kind"), asked.get("area"), simulated=asked.get("simulated") == "1",
@@ -73,36 +73,6 @@ class Api:
             return 400, {"error": str(reason)}
 
 
-def make_server(host: str, port: int, api: Api) -> ThreadingHTTPServer:
-    class Handler(BaseHTTPRequestHandler):
-        timeout = 10
-
-        def do_GET(self):
-            self._send(*api.get(self.path, int(time.time())))
-
-        def do_POST(self):
-            try:
-                size = int(self.headers.get("Content-Length", ""))
-                if not 0 < size <= LARGEST_REQUEST:
-                    raise ValueError
-                body = json.loads(self.rfile.read(size))
-            except (ValueError, RecursionError):
-                return self._send(400, {"error": "Send one JSON object of 20,000 bytes at most."})
-            self._send(*api.post(self.path, body, int(time.time())))
-
-        def _send(self, status: int, body: dict):
-            data = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *args):
-            pass
-
-    class Server(ThreadingHTTPServer):
-        address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
-
-    return Server((host, port), Handler)
+def make_server(host: str, port: int, api: Api):
+    return web.serve(host, port, lambda target: api.get(target, int(time.time())),
+                     lambda target, body: api.post(target, body, int(time.time())))

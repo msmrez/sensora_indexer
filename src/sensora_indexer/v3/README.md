@@ -1,0 +1,30 @@
+# Sensora v3 indexer
+
+The list that buyers search. It is new and stands beside the old indexer, which is unchanged.
+
+- **Anyone can list a sensor** by sending its signed advert. The indexer checks the signatures, and that the IPv6 address was made from the sensor's key.
+- **It tests every sensor itself**, every ten minutes, the way a buyer would. Uptime comes from those tests only, never from what a seller says.
+- **A sensor is known by its key**, so its history stays when its address changes.
+- **An owner can withdraw a sensor** with a signed document, for example after a theft.
+- **Sensors with made-up readings are left out** unless someone asks for them.
+- **Buyers don't have to trust it.** Each result holds the sensor's own signed advert, and the sale happens with the sensor directly.
+
+It answers in JSON for a marketplace page and for AI agents alike. `GET /` explains every request.
+
+## Run it
+
+It uses `sensora_core` from the `sensora_agent` project (branch `v3-key-address`) and needs `cryptography`. Nothing else.
+
+```
+export PYTHONPATH=src:/path/to/sensora_agent
+python -m sensora_indexer.v3 --port 8295
+python -m pytest -q tests/v3
+```
+
+It must run where IPv6 works, or every sensor will read as offline.
+
+## Not built yet
+
+- Reading adverts from the blockchain, so that several indexers can build the same list. For now sensors are sent to it.
+- Defence against one person listing many fake sensors, beyond a limit of 200 per owner key.
+- Ratings by buyers.

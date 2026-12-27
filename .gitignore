@@ -1,0 +1,12 @@
+__pycache__/
+*.db
+*.db-*
+*.sqlite*
+.env*
+*.env
+*.key
+*.pem
+*.wif
+key*.txt
+config.ini
+venv/

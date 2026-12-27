@@ -8,7 +8,7 @@ from sensora_core.documents import Refused
 from .gateway import Gateway
 from .registry import SORTS, TRUST, Registry
 
-NEW_A_MINUTE = 60         # adverts and withdrawals, from everyone together
+EACH, TOTAL = 20, 600  # adverts a minute, from one caller and from everyone together
 
 ABOUT = {
     "name": "Sensora indexer",
@@ -32,11 +32,11 @@ ABOUT = {
 
 class Api:
     def __init__(self, registry: Registry, gateway: Gateway | None = None):
-        self.registry, self.gateway, self.recent = registry, gateway, []
+        self.registry, self.gateway, self.limit = registry, gateway, web.Limit(EACH, TOTAL)
 
-    def get(self, target: str, now: int) -> tuple[int, dict]:
+    def get(self, target: str, now: int, caller: str = "") -> tuple[int, dict]:
         if self.gateway and target.startswith("/v3/via/"):
-            return self.gateway.pass_on(target.removeprefix("/v3/via/"))
+            return self.gateway.pass_on(target.removeprefix("/v3/via/"), None, caller)
         parts = urllib.parse.urlsplit(target)
         asked = {name: values[-1] for name, values in urllib.parse.parse_qs(parts.query).items()}
         if parts.path == "/":
@@ -61,15 +61,14 @@ class Api:
             return (200, found) if found else (404, {"error": "This sensor is not listed here."})
         return 404, {"error": "Not found."}
 
-    def post(self, path: str, body: dict, now: int) -> tuple[int, dict]:
+    def post(self, path: str, body: dict, now: int, caller: str = "") -> tuple[int, dict]:
         if self.gateway and path.startswith("/v3/via/"):
-            return self.gateway.pass_on(path.removeprefix("/v3/via/"), body)
+            return self.gateway.pass_on(path.removeprefix("/v3/via/"), body, caller)
         if path not in ("/v3/adverts", "/v3/withdrawals"):
             return 404, {"error": "Not found."}
-        self.recent = [t for t in self.recent if t > now - 60]
-        if len(self.recent) >= NEW_A_MINUTE:
+        # Withdrawals have no limit: nobody may be able to keep an owner from stopping a stolen sensor.
+        if path == "/v3/adverts" and not self.limit.allows(caller):
             return 429, {"error": "Too many just now. Try again in a minute."}
-        self.recent.append(now)
         try:
             if path == "/v3/adverts":
                 return 200, {"listed": True, "new": self.registry.add_advert(body, now)}
@@ -80,5 +79,5 @@ class Api:
 
 
 def make_server(host: str, port: int, api: Api):
-    return web.serve(host, port, lambda target: api.get(target, int(time.time())),
-                     lambda target, body: api.post(target, body, int(time.time())))
+    return web.serve(host, port, lambda target, caller: api.get(target, int(time.time()), caller),
+                     lambda target, body, caller: api.post(target, body, int(time.time()), caller))

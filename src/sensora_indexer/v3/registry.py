@@ -35,7 +35,7 @@ class Registry:
         """open_to_all: list sensors of owners who were not invited too. allow_private is for tests: normally only public
         IPv6 addresses are listed, since we connect to them."""
         self.allow_private, self.open_to_all, self.lock = allow_private, open_to_all, threading.RLock()
-        self.db = sqlite3.connect(file, check_same_thread=False)
+        self.db = sqlite3.connect(file, check_same_thread=False)  # shared, so every use holds the lock until its rows are read
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS sensors (
@@ -60,12 +60,7 @@ class Registry:
             place = ipaddress.IPv6Address(body["address"])
             if type(body["port"]) is not int or not 1024 <= body["port"] <= 65535:
                 raise Refused("the port must be from 1024 to 65535")
-            if not services or len(services) > 20 or not all(isinstance(s["kind"], str) and 0 < len(s["kind"]) <= 40
-                                                             and "," not in s["kind"] for s in services):
-                raise Refused("the advert must name 1 to 20 services")
             prices = [s["price_sats_per_reading"] for s in services if s.get("price_sats_per_reading") is not None]
-            if not all(type(p) is int and 0 < p < 2 ** 50 for p in prices):
-                raise Refused("a price must be a whole number of satoshis")
             area = body["area"]
             if area is not None and not (isinstance(area, str) and area.isascii() and area.isalnum() and len(area) <= 9):
                 raise Refused("the area must be a geohash of 9 characters at most")
@@ -146,15 +141,19 @@ class Registry:
         return None
 
     def withdrawals(self, key: str) -> list[dict]:
-        return [json.loads(row["document"]) for row in self.db.execute("SELECT document FROM withdrawals WHERE key = ?", (key,))]
+        with self.lock:
+            rows = self.db.execute("SELECT document FROM withdrawals WHERE key = ?", (key,)).fetchall()
+        return [json.loads(row["document"]) for row in rows]
 
     def to_test(self) -> list[tuple[str, dict]]:
-        return [(row["key"], json.loads(row["advert"]))
-                for row in self.db.execute("SELECT key, advert FROM sensors WHERE withdrawn = 0")]
+        with self.lock:
+            rows = self.db.execute("SELECT key, advert FROM sensors WHERE withdrawn = 0").fetchall()
+        return [(row["key"], json.loads(row["advert"])) for row in rows]
 
     def reachable(self, key: str) -> dict | None:
         """The advert of a listed sensor, for the gateway."""
-        row = self.db.execute("SELECT advert FROM sensors WHERE key = ? AND withdrawn = 0", (key,)).fetchone()
+        with self.lock:
+            row = self.db.execute("SELECT advert FROM sensors WHERE key = ? AND withdrawn = 0", (key,)).fetchone()
         return json.loads(row["advert"]) if row else None
 
     def add_test(self, key: str, now: int, result: str, reason: str | None = None, last_hour: int | None = None,

@@ -220,7 +220,7 @@ def test_one_owner_cannot_fill_the_list(registry, monkeypatch):
         registry.add_advert(Sensor(wallet).advert, NOW)
 
 
-def test_over_the_web(registry, monkeypatch):
+def test_over_the_web(registry):
     side = api.Api(registry)
     web = api.make_server("127.0.0.1", 0, side)
     threading.Thread(target=web.serve_forever, daemon=True).start()
@@ -237,9 +237,10 @@ def test_over_the_web(registry, monkeypatch):
         buyer.post(base, "/v3/adverts", {"a": 1})
     with urllib.request.urlopen(base + "/v3/sensors") as answer:
         assert answer.headers["Access-Control-Allow-Origin"] == "*"
-    monkeypatch.setattr(api, "NEW_A_MINUTE", 0)
+    side.limit.total = 0
     with pytest.raises(Refused, match="429"):
         buyer.post(base, "/v3/adverts", sensor.advert)
+    buyer.post(base, "/v3/withdrawals", documents.withdrawal(sensor.wallet, sensor.owners, NOW))  # always gets through
     web.shutdown()
 
 
@@ -293,15 +294,15 @@ def gateway_to(registry, sensor, seen=None):
     """A gateway whose network leads to this sensor only."""
     from sensora_indexer.v3 import gateway as gate
 
-    def load(request, seconds):
+    def load(url, seconds, sent=None):
         if seen is not None:
-            seen.append(request.full_url)
-        if f"[{sensor.advert['address']}]" not in request.full_url:
+            seen.append(url)
+        if f"[{sensor.advert['address']}]" not in url:
             raise ConnectionRefusedError
-        shop, target = sensor.shop, request.full_url[request.full_url.index("/v3/"):]
-        status, body = shop.post(target, json.loads(request.data), NOW) if request.data else shop.get(target, NOW)
+        shop, target = sensor.shop, url[url.index("/v3/"):]
+        status, body = shop.get(target, NOW) if sent is None else shop.post(target, json.loads(json.dumps(sent)), NOW)
         if status != 200:
-            raise urllib.error.HTTPError(request.full_url, status, "", {}, io.BytesIO(json.dumps(body).encode()))
+            raise urllib.error.HTTPError(url, status, "", {}, io.BytesIO(json.dumps(body).encode()))
         return json.loads(json.dumps(body))
     return gate.Gateway(registry, load)
 
@@ -351,3 +352,43 @@ def test_gateway_says_when_a_sensor_is_away(registry):
     registry.add_advert(away.advert, NOW)
     assert api.Api(registry, gateway_to(registry, other)).get(f"/v3/via/{away.id}/v3/advert", NOW) == (
         504, {"error": "The sensor does not answer."})
+
+
+# --- attacks that an independent check found -----------------------------------------
+
+def test_a_name_cannot_be_borrowed():
+    """An owner who was not invited signs a sensor over to one who was, to be listed under that name."""
+    registry, known, stranger = Registry(":memory:"), Key.new(), Sensor()
+    registry.invite(known.public, "Garden Lab", NOW)
+    spare = Key.new()
+    offer = documents.change_owner(stranger.wallet, stranger.owners, NOW, known.public, spare.public)
+    with pytest.raises(Refused, match="not accepted"):
+        registry.add_advert(documents.advert(spare, offer, PUBLIC, address.find_modifier(public_der(spare.public)), 8291,
+                                             [{"kind": "co2", "simulated": False}], NOW), NOW)
+
+
+def test_one_slow_sensor_does_not_hold_the_others(registry):
+    fine, slow = Sensor(), Sensor()
+    registry.add_advert(fine.advert, NOW)
+    registry.add_advert(slow.advert, NOW)
+
+    def late(url):
+        raise TimeoutError("the answer took too long")
+    slow.get = late
+    assert prober.test_all(registry, network(fine, slow), NOW, look_up=no_chain) == {"good": 1, "offline": 1}
+
+
+def test_many_at_once_get_their_own_answers(registry):
+    sensors = [Sensor() for _ in range(6)]
+    for sensor in sensors:
+        registry.add_advert(sensor.advert, NOW)
+    wrong = []
+
+    def ask(sensor):
+        for _ in range(100):
+            if registry.one(sensor.id, NOW)["sensor_id"] != sensor.id or registry.reachable(sensor.id)["sensor_key"] != sensor.key.public:
+                wrong.append(sensor)
+
+    threads = [threading.Thread(target=ask, args=(sensor,)) for sensor in sensors]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert wrong == []

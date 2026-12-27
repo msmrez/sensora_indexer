@@ -9,7 +9,7 @@ import time
 
 from sensora_core.documents import Refused
 
-from . import api, prober
+from . import api, gateway, prober
 from .registry import Registry
 
 
@@ -22,6 +22,7 @@ def main() -> None:
     run.add_argument("--port", type=int, default=8295)
     run.add_argument("--every", type=int, default=600, help="seconds between tests of all sensors")
     run.add_argument("--open", action="store_true", help="also list sensors of owners who were not invited")
+    run.add_argument("--gateway", action="store_true", help="also pass requests on to listed sensors, for buyers without IPv6")
     for name, text in (("invite", "NAME"), ("checked", "NOTE")):
         command = commands.add_parser(name)
         command.add_argument("key")
@@ -35,7 +36,7 @@ def main() -> None:
         except Refused as reason:
             sys.exit(f"Not done: {reason}")
     registry = Registry(args.file, open_to_all=args.open)
-    web = api.make_server(args.host, args.port, api.Api(registry))
+    web = api.make_server(args.host, args.port, api.Api(registry, gateway.Gateway(registry) if args.gateway else None))
     threading.Thread(target=web.serve_forever, daemon=True).start()
     print(f"Listing sensors at {args.host}, port {args.port}", flush=True)
     while True:

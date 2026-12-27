@@ -1,4 +1,5 @@
 """PYTHONPATH=src:/path/to/sensora_agent python -m pytest -q tests/v3"""
+import io
 import json
 import threading
 import time
@@ -284,3 +285,69 @@ def test_from_listing_to_delivery(tmp_path, monkeypatch):
     assert len(readings["readings"]) == 12 and "not recorded" in readings["warnings"][0]
     index.shutdown()
     made["web"].shutdown()
+
+
+# --- the gateway ----------------------------------------------------------------
+
+def gateway_to(registry, sensor, seen=None):
+    """A gateway whose network leads to this sensor only."""
+    from sensora_indexer.v3 import gateway as gate
+
+    def load(request, seconds):
+        if seen is not None:
+            seen.append(request.full_url)
+        if f"[{sensor.advert['address']}]" not in request.full_url:
+            raise ConnectionRefusedError
+        shop, target = sensor.shop, request.full_url[request.full_url.index("/v3/"):]
+        status, body = shop.post(target, json.loads(request.data), NOW) if request.data else shop.get(target, NOW)
+        if status != 200:
+            raise urllib.error.HTTPError(request.full_url, status, "", {}, io.BytesIO(json.dumps(body).encode()))
+        return json.loads(json.dumps(body))
+    return gate.Gateway(registry, load)
+
+
+def test_buyer_without_ipv6_buys_through_the_gateway(registry):
+    from sensora_core import selling
+    sensor, person, seen = Sensor(), Key.new(), []
+    seller = selling.Seller(sensor.key, sensor.store, sensor.advert["owners"][0]["pay_to"], 2)
+    seller._find_payment = lambda terms, txid, memo: None  # every payment counts as found here
+    sensor.shop = server.Shop(sensor.key, sensor.store, sensor.advert, seller)
+    registry.add_advert(sensor.advert, NOW)
+    web = api.make_server("127.0.0.1", 0, api.Api(registry, gateway_to(registry, sensor, seen)))
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{web.server_port}/v3/via/{sensor.id}"
+    found = buyer.check_sensor(base, now=NOW, look_up=no_chain, expect=sensor.id)
+    assert found["direct"] is False and any("gateway" in warning for warning in found["warnings"])
+    with pytest.raises(Refused, match="another sensor answered"):
+        buyer.check_sensor(base, now=NOW, look_up=no_chain, expect="00" * 32)
+    hour = NOW - NOW % 3600 - 3600
+    order = selling.order(person, sensor.key.public, hour, hour + 3600)
+    quote = buyer.post(base, "/v3/quote", order)["quote"]
+    done = selling.collect_all(lambda path, body: buyer.post(base, path, body), person, quote, "ab" * 32, no_chain)
+    assert len(done["readings"]) == 1
+    with pytest.raises(Refused, match="400.*not signed by the buyer"):  # the sensor's own reason comes through
+        buyer.post(base, "/v3/readings", {"quote": quote, "claim": selling.claim(Key.new(), quote, "ab" * 32)})
+    web.shutdown()
+
+
+def test_gateway_reaches_nothing_else(registry):
+    sensor, seen = Sensor(), []
+    sensor.shop = server.Shop(sensor.key, sensor.store, sensor.advert)
+    registry.add_advert(sensor.advert, NOW)
+    way = api.Api(registry, gateway_to(registry, sensor, seen))
+    for target in (f"{sensor.id}/", f"{sensor.id}/admin", f"{sensor.id}/v3/quote", f"{sensor.id}/v3/../x", f"{sensor.id}//evil/v3/advert",
+                   f"{sensor.id}@evil/v3/advert", "zz/v3/advert", "", "http://127.0.0.1/v3/advert"):
+        assert way.get("/v3/via/" + target, NOW)[0] == 404
+    assert way.post(f"/v3/via/{sensor.id}/v3/advert", {}, NOW)[0] == 404 and seen == []
+    assert way.get(f"/v3/via/{sensor.id}/v3/advert", NOW)[0] == 200
+    assert api.Api(registry).get(f"/v3/via/{sensor.id}/v3/advert", NOW)[0] == 404  # off unless asked for
+    registry.add_withdrawal(documents.withdrawal(sensor.wallet, sensor.owners, NOW), NOW)
+    assert way.get(f"/v3/via/{sensor.id}/v3/advert", NOW)[0] == 404
+
+
+def test_gateway_says_when_a_sensor_is_away(registry):
+    away, other = Sensor(), Sensor()
+    other.shop = None
+    registry.add_advert(away.advert, NOW)
+    assert api.Api(registry, gateway_to(registry, other)).get(f"/v3/via/{away.id}/v3/advert", NOW) == (
+        504, {"error": "The sensor does not answer."})

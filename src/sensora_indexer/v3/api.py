@@ -5,6 +5,7 @@ import urllib.parse
 from sensora_core import web
 from sensora_core.documents import Refused
 
+from .gateway import Gateway
 from .registry import SORTS, TRUST, Registry
 
 NEW_A_MINUTE = 60         # adverts and withdrawals, from everyone together
@@ -30,14 +31,17 @@ ABOUT = {
 
 
 class Api:
-    def __init__(self, registry: Registry):
-        self.registry, self.recent = registry, []
+    def __init__(self, registry: Registry, gateway: Gateway | None = None):
+        self.registry, self.gateway, self.recent = registry, gateway, []
 
     def get(self, target: str, now: int) -> tuple[int, dict]:
+        if self.gateway and target.startswith("/v3/via/"):
+            return self.gateway.pass_on(target.removeprefix("/v3/via/"))
         parts = urllib.parse.urlsplit(target)
         asked = {name: values[-1] for name, values in urllib.parse.parse_qs(parts.query).items()}
         if parts.path == "/":
-            return 200, ABOUT
+            return 200, {**ABOUT, "gateway": "GET or POST /v3/via/{sensor_id}/v3/... reaches a sensor for you if you have no IPv6. "
+                         "Check that the sensor_id is the one you asked for." if self.gateway else None}
         if parts.path == "/v3/sensors":
             try:
                 numbers = {name: int(asked[name]) for name in ("max_price", "trust", "limit", "offset") if name in asked}
@@ -58,6 +62,8 @@ class Api:
         return 404, {"error": "Not found."}
 
     def post(self, path: str, body: dict, now: int) -> tuple[int, dict]:
+        if self.gateway and path.startswith("/v3/via/"):
+            return self.gateway.pass_on(path.removeprefix("/v3/via/"), body)
         if path not in ("/v3/adverts", "/v3/withdrawals"):
             return 404, {"error": "Not found."}
         self.recent = [t for t in self.recent if t > now - 60]

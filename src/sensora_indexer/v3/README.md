@@ -11,6 +11,7 @@ The list that buyers search. It is new and stands beside the old indexer, which 
 - **An owner can withdraw a sensor** with a signed document, for example after a theft.
 - **Sensors with made-up readings are left out** unless someone asks for them.
 - **Buyers don't have to trust it.** Each result holds the sensor's own signed advert, and the sale happens with the sensor directly.
+- **It can reach sensors for buyers without IPv6.** With `run --gateway`, `/v3/via/SENSOR_ID` stands in for the sensor's own address. The gateway can't change an answer unseen or read what was bought. It does see who asks which sensor.
 
 It answers in JSON for a marketplace page and for AI agents alike. `GET /` explains every request.
 

@@ -28,6 +28,8 @@ python -m pytest -q tests/v3
 
 It must run where IPv6 works, or every sensor will read as offline.
 
+It shares its time fairly by the caller's address. If a web server stands in front, run both on one computer and have it add the caller to `X-Forwarded-For`, or all callers count as one.
+
 ## Not built yet
 
 - Reading adverts from the blockchain, so that several indexers can build the same list. For now sensors are sent to it.

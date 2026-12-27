@@ -12,7 +12,7 @@ from sensora_core.documents import Refused
 from sensora_core.keys import Key, public_der
 from sensora_core.store import Store
 
-from sensora_indexer.v3 import api, prober
+from sensora_indexer.v3 import api, gateway, prober
 from sensora_indexer.v3.registry import Registry
 
 NOW = int(time.time())
@@ -392,3 +392,30 @@ def test_many_at_once_get_their_own_answers(registry):
     threads = [threading.Thread(target=ask, args=(sensor,)) for sensor in sensors]
     [t.start() for t in threads], [t.join() for t in threads]
     assert wrong == []
+
+
+def test_copies_of_a_withdrawal_are_kept_once(registry):
+    sensor = Sensor()
+    registry.add_advert(sensor.advert, NOW)
+    item = documents.withdrawal(sensor.wallet, sensor.owners, NOW)
+    registry.add_withdrawal(item, NOW)
+    for n in range(1, 6):
+        try:
+            registry.add_withdrawal({**item, "signature": item["signature"][:n * 2] + " " + item["signature"][n * 2:]}, NOW)
+        except Refused:
+            pass
+    assert len(registry.withdrawals(sensor.id)) == 1
+
+
+def test_one_buyer_cannot_use_up_a_sensors_patience(registry):
+    """Claims that aren't paid count for the one who sends them, not for everyone behind the gateway."""
+    sensor = Sensor()
+    registry.add_advert(sensor.advert, NOW)
+
+    def unpaid(url, seconds, body=None):
+        raise urllib.error.HTTPError(url, 402, "", {}, None)
+
+    way = gateway.Gateway(registry, unpaid)
+    answers = [way.pass_on(f"{sensor.id}/v3/readings", {"a": 1}, "198.51.100.7")[0] for _ in range(30)]
+    assert answers.count(402) == 10 and answers.count(429) == 20
+    assert way.pass_on(f"{sensor.id}/v3/readings", {"a": 1}, "198.51.100.8")[0] == 402

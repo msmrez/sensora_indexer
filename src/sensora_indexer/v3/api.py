@@ -8,7 +8,7 @@ from sensora_core.documents import Refused
 from .gateway import Gateway
 from .registry import SORTS, TRUST, Registry
 
-EACH, TOTAL = 20, 600  # adverts a minute, from one caller and from everyone together
+EACH, TOTAL = 200, 1200  # adverts a minute, from one caller and from everyone together
 
 ABOUT = {
     "name": "Sensora indexer",

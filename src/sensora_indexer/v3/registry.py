@@ -8,6 +8,7 @@ Trust is what we know beyond the signatures: "key only", "owner known" (we invit
 compared the sensor with a reference sensor). It is set here, by hand, never by a seller.
 """
 import ipaddress
+import hashlib
 import json
 import re
 import sqlite3
@@ -47,7 +48,8 @@ class Registry:
             CREATE TABLE IF NOT EXISTS checked (key TEXT PRIMARY KEY, sensor_key TEXT NOT NULL, note TEXT NOT NULL, time INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS hours (key TEXT NOT NULL, start INTEGER NOT NULL, fingerprint TEXT NOT NULL,
                 PRIMARY KEY (key, start));
-            CREATE TABLE IF NOT EXISTS withdrawals (key TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY (key, document));
+            CREATE TABLE IF NOT EXISTS withdrawals (key TEXT NOT NULL, says TEXT NOT NULL, document TEXT NOT NULL,
+                                                    PRIMARY KEY (key, says));
             CREATE TABLE IF NOT EXISTS tests (key TEXT NOT NULL, time INTEGER NOT NULL, result TEXT NOT NULL, reason TEXT);
             CREATE INDEX IF NOT EXISTS tests_by_key ON tests (key, time);
         """)
@@ -122,7 +124,10 @@ class Registry:
                 raise Refused("this sensor is not listed here")
             if not documents.withdrawn(json.loads(row["advert"])["owners"], [item]):
                 raise Refused("this is not a withdrawal signed by the sensor's present owner")
-            self.db.execute("INSERT OR IGNORE INTO withdrawals VALUES (?, ?)", (key, json.dumps(item, sort_keys=True)))
+            # Kept by what it says and not by its signature, which others can write in a second way.
+            says = json.dumps({name: value for name, value in item.items() if name != "signature"}, sort_keys=True)
+            self.db.execute("INSERT OR IGNORE INTO withdrawals VALUES (?, ?, ?)",
+                            (key, hashlib.sha256(says.encode()).hexdigest(), json.dumps(item, sort_keys=True)))
             self._refresh_withdrawn(key)
 
     def _refresh_withdrawn(self, key: str) -> None:

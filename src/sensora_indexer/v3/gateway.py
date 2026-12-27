@@ -14,11 +14,13 @@ from .registry import Registry
 READ = ("/v3/advert", "/v3/live", "/v3/sample", "/v3/hours")
 SEND = ("/v3/quote", "/v3/readings")
 EACH, TOTAL = 120, 1200  # requests a minute, from one caller and from everyone together
+CLAIMS = 10  # claims a minute that a sensor turned down, for one caller at one sensor
 
 
 class Gateway:
     def __init__(self, registry: Registry, load=buyer._load):
         self.registry, self.load, self.limit = registry, load, web.Limit(EACH, TOTAL)
+        self.claims = web.Limit(CLAIMS, 100_000)
 
     def pass_on(self, target: str, body: dict | None = None, caller: str = "") -> tuple[int, dict]:
         """`target` is what follows /v3/via/."""
@@ -29,12 +31,16 @@ class Gateway:
         advert = self.registry.reachable(key)
         if advert is None:
             return 404, {"error": "This sensor is not listed here."}
-        if not self.limit.allows(caller):
+        claimer = f"{caller or 'someone'} at {key}" if path == "/v3/readings" else ""
+        # The sensor sees every buyer here as one caller, so nobody may use up its patience with claims that aren't paid.
+        if claimer and not self.claims.has_room(claimer) or not self.limit.allows(caller):
             return 429, {"error": "The gateway is busy. Try again in a minute."}
         url = f"http://[{advert['address']}]:{advert['port']}{path}{'?' + query if query else ''}"
         try:
             return 200, self.load(url, 60, body)
         except urllib.error.HTTPError as error:
+            if claimer:
+                self.claims.count(claimer)
             return error.code if 400 <= error.code < 600 else 502, {"error": buyer.reason_of(error)}
         except (Refused, ValueError):
             return 502, {"error": "The sensor's answer could not be read."}

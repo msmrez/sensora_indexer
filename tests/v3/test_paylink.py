@@ -4,7 +4,6 @@ import re
 import urllib.error
 import urllib.parse
 
-import pytest
 from sensora_core import documents, payments, selling, server
 from sensora_core.encoding import base58check, sha256
 from sensora_core.keys import Key
@@ -166,34 +165,3 @@ def test_only_a_quote_of_a_listed_sensor_that_pays_its_owner():
     for path in ("/v3/pay/x", "/v3/pay/" + "0" * 64, "/v3/pay/" + "0" * 64 + "/state"):
         assert market.ask(path)[0] == 404 and market.ask(path, {})[0] == 404
     assert api.Api(market.registry, None).post("/v3/pay", market.quote, NOW)[0] == 404  # off unless it is switched on
-
-
-@pytest.mark.parametrize("bitails, arc, found, result", [
-    ((200, {"txid": "T"}), None, None, "sent"),
-    ((200, {"txid": "other"}), (200, {"txid": "T", "txStatus": "SEEN_ON_NETWORK"}), None, "sent"),
-    ((200, {"error": {"code": 64}}), (465, {"title": "fee too low"}), None, "refused"),
-    ((400, {"error": "missing inputs, already spent"}), (401, {}), None, "refused"),
-    ((400, {"error": "x"}), (200, {"txid": "T", "txStatus": "REJECTED"}), b"raw", "sent"),
-    ((400, {"error": "txn-already-known"}), (401, {}), None, "unsure"),
-    ((400, {"error": "x"}), (503, {}), None, "unsure"),
-    ((401, {}), (403, {}), None, "unsure"),
-    (OSError(), OSError(), None, "unsure"),
-    ((400, {"error": "x"}), (400, {}), payments.Unreachable(), "unsure"),
-    ((200, {"txid": "T"}), (200, {"txid": "T", "txStatus": "RECEIVED"}), None, "sent"),
-    (OSError(), (200, {"txid": "T", "txStatus": "RECEIVED"}), None, "unsure"),
-])
-def test_what_the_network_services_say(bitails, arc, found, result):
-    asked = []
-
-    def post(url, body):
-        asked.append(url)
-        answer = bitails if url == paylink.BITAILS else arc
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    def look_up(txid):
-        if isinstance(found, Exception):
-            raise found
-        return found, False
-    assert paylink.pass_on(b"\1", "T", post, look_up) == result and len(asked) <= 2

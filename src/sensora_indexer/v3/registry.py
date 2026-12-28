@@ -161,6 +161,12 @@ class Registry:
             row = self.db.execute("SELECT advert FROM sensors WHERE key = ? AND withdrawn = 0", (key,)).fetchone()
         return json.loads(row["advert"]) if row else None
 
+    def by_sensor_key(self, sensor_key: str) -> tuple[str, dict] | None:
+        """(the sensor's identity, its advert), for a payment link."""
+        with self.lock:
+            row = self.db.execute("SELECT key, advert FROM sensors WHERE sensor_key = ? AND withdrawn = 0", (sensor_key,)).fetchone()
+        return (row["key"], json.loads(row["advert"])) if row else None
+
     def add_test(self, key: str, now: int, result: str, reason: str | None = None, last_hour: int | None = None,
                  recorded: dict | None = None, sample: list[dict] | None = None) -> None:
         """result: good, new (no signed hour yet), bad (answers, but wrongly) or offline"""

@@ -6,7 +6,6 @@ from sensora_core import web
 from sensora_core.documents import Refused
 
 from .gateway import Gateway
-from .paylink import PayLinks
 from .registry import SORTS, TRUST, Registry
 
 EACH, TOTAL = 200, 1200  # adverts a minute, from one caller and from everyone together
@@ -32,21 +31,17 @@ ABOUT = {
 
 
 class Api:
-    def __init__(self, registry: Registry, gateway: Gateway | None = None, links: PayLinks | None = None):
-        self.registry, self.gateway, self.links, self.limit = registry, gateway, links, web.Limit(EACH, TOTAL)
+    def __init__(self, registry: Registry, gateway: Gateway | None = None):
+        self.registry, self.gateway, self.limit = registry, gateway, web.Limit(EACH, TOTAL)
 
     def get(self, target: str, now: int, caller: str = "") -> tuple[int, dict]:
         if self.gateway and target.startswith("/v3/via/"):
             return self.gateway.pass_on(target.removeprefix("/v3/via/"), None, caller)
-        if self.links and target.startswith("/v3/pay/"):
-            return self.links.get(target.removeprefix("/v3/pay/"), now, caller)
         parts = urllib.parse.urlsplit(target)
         asked = {name: values[-1] for name, values in urllib.parse.parse_qs(parts.query).items()}
         if parts.path == "/":
             return 200, {**ABOUT, "gateway": "GET or POST /v3/via/{sensor_id}/v3/... reaches a sensor for you if you have no IPv6. "
-                         "Check that the sensor_id is the one you asked for." if self.gateway else None,
-                         "payment_links": "POST a sensor's signed quote to /v3/pay. The answer has a link that a person's wallet opens (BIP270). "
-                         "GET /v3/pay/{id}/state then names the transaction." if self.links else None}
+                         "Check that the sensor_id is the one you asked for." if self.gateway else None}
         if parts.path == "/v3/sensors":
             try:
                 numbers = {name: int(asked[name]) for name in ("max_price", "trust", "limit", "offset") if name in asked}
@@ -69,11 +64,6 @@ class Api:
     def post(self, path: str, body: dict, now: int, caller: str = "") -> tuple[int, dict]:
         if self.gateway and path.startswith("/v3/via/"):
             return self.gateway.pass_on(path.removeprefix("/v3/via/"), body, caller)
-        if self.links and (path == "/v3/pay" or path.startswith("/v3/pay/")):
-            try:
-                return self.links.post(path.removeprefix("/v3/pay").removeprefix("/"), body, now, caller)
-            except Refused as reason:
-                return 400, {"error": str(reason)}
         if path not in ("/v3/adverts", "/v3/withdrawals"):
             return 404, {"error": "Not found."}
         # Withdrawals have no limit: nobody may be able to keep an owner from stopping a stolen sensor.
